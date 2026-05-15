@@ -6815,6 +6815,53 @@ class GatewayRunner:
                     )
                 message_text = f"{context_note}\n\n{message_text}"
 
+        cron_reply_context = None
+        if getattr(event, "reply_to_message_id", None):
+            try:
+                from gateway.cron_delivery_context import (
+                    build_cron_reply_context,
+                    lookup_cron_delivery,
+                )
+                platform_key = source.platform.value if source.platform else ""
+                cron_record = lookup_cron_delivery(platform_key, event.reply_to_message_id)
+                if cron_record:
+                    cron_reply_context = build_cron_reply_context(cron_record)
+            except Exception as _cron_ctx_err:
+                logger.debug("Cron reply-context lookup failed: %s", _cron_ctx_err)
+
+        if not cron_reply_context:
+            # Terse approval replies are commonly sent immediately after a cron
+            # delivery without using the platform's explicit reply UI. Treat
+            # only narrow approval commands as referring to the latest cron
+            # delivery in this same chat/thread, so ordinary follow-ups are not
+            # accidentally rebound to stale cron context.
+            raw_event_text = (event.text or "").strip()
+            approval_like = re.match(
+                r"^(?:send|send\s+draft(?:\s+\d+)?|ignore(?:\s+\d+)?|edit\s+draft(?:\s+\d+)?(?::|\s+).+)$",
+                raw_event_text,
+                re.IGNORECASE | re.DOTALL,
+            )
+            if approval_like:
+                try:
+                    from gateway.cron_delivery_context import (
+                        build_cron_reply_context,
+                        lookup_latest_cron_delivery,
+                    )
+                    platform_key = source.platform.value if source.platform else ""
+                    latest_cron_record = lookup_latest_cron_delivery(
+                        platform_key,
+                        chat_id=source.chat_id,
+                        thread_id=getattr(source, "thread_id", None),
+                        max_age_seconds=2 * 60 * 60,
+                    )
+                    if latest_cron_record:
+                        cron_reply_context = build_cron_reply_context(latest_cron_record)
+                except Exception as _cron_ctx_err:
+                    logger.debug("Latest cron context lookup failed: %s", _cron_ctx_err)
+
+        if cron_reply_context:
+            message_text = f"{cron_reply_context}\n\n{message_text}"
+
         if getattr(event, "reply_to_text", None) and event.reply_to_message_id:
             # Always inject the reply-to pointer — even when the quoted text
             # already appears in history. The prefix isn't deduplication, it's

@@ -478,7 +478,14 @@ def _send_media_via_adapter(
             logger.warning("Job '%s': failed to send media %s: %s", job.get("id", "?"), media_path, e)
 
 
-def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Optional[str]:
+def _deliver_result(
+    job: dict,
+    content: str,
+    adapters=None,
+    loop=None,
+    output_file: Optional[str | Path] = None,
+    full_output: Optional[str] = None,
+) -> Optional[str]:
     """
     Deliver job output to the configured target(s) (origin chat, specific platform, etc.).
 
@@ -600,6 +607,24 @@ def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Option
                             job["id"], platform_name, chat_id, err,
                         )
                         adapter_ok = False  # fall through to standalone path
+                    elif send_result:
+                        try:
+                            from gateway.cron_delivery_context import record_cron_delivery
+                            record_cron_delivery(
+                                job=job,
+                                platform=platform_name,
+                                chat_id=str(chat_id),
+                                thread_id=thread_id,
+                                send_result=send_result,
+                                delivered_content=cleaned_delivery_content,
+                                output_file=output_file,
+                                full_output=full_output,
+                            )
+                        except Exception as _ctx_err:
+                            logger.debug(
+                                "Job '%s': failed to record cron delivery context: %s",
+                                job["id"], _ctx_err,
+                            )
 
                 # Send extracted media files as native attachments via the live adapter
                 if adapter_ok and media_files:
@@ -647,6 +672,25 @@ def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Option
                 logger.error("Job '%s': %s", job["id"], msg)
                 delivery_errors.append(msg)
                 continue
+
+            if result:
+                try:
+                    from gateway.cron_delivery_context import record_cron_delivery
+                    record_cron_delivery(
+                        job=job,
+                        platform=platform_name,
+                        chat_id=str(chat_id),
+                        thread_id=thread_id,
+                        send_result=result,
+                        delivered_content=cleaned_delivery_content,
+                        output_file=output_file,
+                        full_output=full_output,
+                    )
+                except Exception as _ctx_err:
+                    logger.debug(
+                        "Job '%s': failed to record cron delivery context: %s",
+                        job["id"], _ctx_err,
+                    )
 
             logger.info("Job '%s': delivered to %s:%s", job["id"], platform_name, chat_id)
 
@@ -1749,7 +1793,14 @@ def tick(verbose: bool = True, adapters=None, loop=None) -> int:
                 delivery_error = None
                 if should_deliver:
                     try:
-                        delivery_error = _deliver_result(job, deliver_content, adapters=adapters, loop=loop)
+                        delivery_error = _deliver_result(
+                            job,
+                            deliver_content,
+                            adapters=adapters,
+                            loop=loop,
+                            output_file=output_file,
+                            full_output=output,
+                        )
                     except Exception as de:
                         delivery_error = str(de)
                         logger.error("Delivery failed for job %s: %s", job["id"], de)
